@@ -7,14 +7,17 @@ const rateLimit = require('express-rate-limit');
 const app = express();
 const PORT = process.env.PORT || 5000;
 
+// Render jaise platforms proxy ke peeche hote hain — isse rate-limiter
+// X-Forwarded-For header ko sahi se samajh payega
+app.set('trust proxy', 1);
+
 // ------------------ MIDDLEWARE ------------------
 app.use(cors({
-  origin: process.env.ALLOWED_ORIGIN || '*', // production me apni frontend URL daal dena
+  origin: process.env.ALLOWED_ORIGIN || '*',
 }));
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
-// Spam se bachne ke liye simple rate limiter — 1 IP se 5 requests / 10 min
 const contactLimiter = rateLimit({
   windowMs: 10 * 60 * 1000,
   max: 5,
@@ -23,11 +26,14 @@ const contactLimiter = rateLimit({
 
 // ------------------ NODEMAILER TRANSPORTER ------------------
 const transporter = nodemailer.createTransport({
-  service: 'gmail',
+  host: 'smtp.gmail.com',
+  port: 465,
+  secure: true,
   auth: {
-    user: process.env.GMAIL_USER,       // apna gmail address
-    pass: process.env.GMAIL_APP_PASSWORD, // gmail app password (normal password nahi chalega)
+    user: process.env.GMAIL_USER,
+    pass: process.env.GMAIL_APP_PASSWORD,
   },
+  family: 4, // IPv4 force karo, IPv6 connection issues se bachne ke liye
 });
 
 // Health check route — Render deployment test karne ke liye
