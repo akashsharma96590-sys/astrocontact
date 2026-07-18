@@ -5,54 +5,102 @@ const cors = require('cors');
 const nodemailer = require('nodemailer');
 const rateLimit = require('express-rate-limit');
 
-// Render ka network IPv6 (AAAA) address pehle try karta hai jo Gmail SMTP
-// ke liye unreachable hota hai (ENETUNREACH). Isse Node ko IPv4 address
-// pehle try karne ke liye force kar rahe hain.
+// Force IPv4
 dns.setDefaultResultOrder('ipv4first');
 
 const app = express();
 const PORT = process.env.PORT || 5000;
 
-// Render jaise platforms proxy ke peeche hote hain — isse rate-limiter
-// X-Forwarded-For header ko sahi se samajh payega
+// Trust proxy for rate limiting
 app.set('trust proxy', 1);
 
-// ------------------ MIDDLEWARE ------------------
+// Middleware
 app.use(cors({
   origin: process.env.ALLOWED_ORIGIN || '*',
 }));
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
+// Rate limiter
 const contactLimiter = rateLimit({
   windowMs: 10 * 60 * 1000,
   max: 5,
   message: { success: false, message: 'Bahut zyada requests bhej diye. Thodi der baad try karein.' },
 });
 
-// ------------------ NODEMAILER TRANSPORTER ------------------
+// ----------------------------------------------
+// NODEMAILER TRANSPORTER - FIXED VERSION
+// ----------------------------------------------
+console.log('Creating SMTP transporter...');
+
+// OPTION 1: Try this first (works most of the time)
 const transporter = nodemailer.createTransport({
-  host: 'smtp.gmail.com',
-  port: 587,
-  secure: false,
+  service: 'gmail',
   auth: {
     user: process.env.GMAIL_USER,
     pass: process.env.GMAIL_APP_PASSWORD,
   },
+  // Increase timeouts
+  connectionTimeout: 30000,
+  greetingTimeout: 30000,
+  socketTimeout: 30000,
+  // Force IPv4
   family: 4,
 });
 
-// Health check route — Render deployment test karne ke liye
+// Verify SMTP connection on startup
+transporter.verify((error, success) => {
+  if (error) {
+    console.error('SMTP verification failed:', error.message);
+    console.log('Trying alternative configuration...');
+    
+    // If above fails, recreate transporter with different settings
+    const newTransporter = nodemailer.createTransport({
+      host: 'smtp.gmail.com',
+      port: 465,
+      secure: true,
+      auth: {
+        user: process.env.GMAIL_USER,
+        pass: process.env.GMAIL_APP_PASSWORD,
+      },
+      connectionTimeout: 30000,
+      family: 4,
+      // Custom DNS lookup
+      lookup: (hostname, options, callback) => {
+        dns.lookup(hostname, { family: 4 }, callback);
+      }
+    });
+    
+    // Replace transporter
+    Object.assign(transporter, newTransporter);
+    
+    transporter.verify((err, success) => {
+      if (err) {
+        console.error('Second SMTP verification also failed:', err.message);
+      } else {
+        console.log('SMTP connection verified with alternative config!');
+      }
+    });
+  } else {
+    console.log('SMTP connection verified successfully!');
+  }
+});
+
+// Health check
 app.get('/', (req, res) => {
   res.json({ status: 'ok', message: 'Contact backend is running' });
 });
 
-// ------------------ CONTACT FORM ROUTE ------------------
+// ----------------------------------------------
+// CONTACT FORM ROUTE
+// ----------------------------------------------
 app.post('/api/contact', contactLimiter, async (req, res) => {
   try {
     const { name, phone, dob, service, message } = req.body;
 
-    // Basic validation
+    console.log('Contact request received:', { name, phone, service });
+
+    // Validation
     if (!name || !name.trim() || !phone || !phone.trim()) {
       return res.status(400).json({ success: false, message: 'Naam aur phone number required hai.' });
     }
@@ -61,10 +109,10 @@ app.post('/api/contact', contactLimiter, async (req, res) => {
       return res.status(400).json({ success: false, message: 'Field values bahut lambi hain.' });
     }
 
+    // Email options
     const mailOptions = {
-      from: `"Website Contact Form" <${process.env.GMAIL_USER}>`,
-      to: process.env.NOTIFY_EMAIL || process.env.GMAIL_USER, // jisko notification chahiye
-      replyTo: undefined, // form me email field nahi hai isliye reply-to skip
+      from: `"Website Contact" <${process.env.GMAIL_USER}>`,
+      to: process.env.NOTIFY_EMAIL || process.env.GMAIL_USER,
       subject: `Naya Paramarsh Request - ${name}`,
       html: `
         <div style="font-family: Arial, sans-serif; max-width: 600px; margin: auto;">
@@ -81,16 +129,39 @@ app.post('/api/contact', contactLimiter, async (req, res) => {
       `,
     };
 
-    await transporter.sendMail(mailOptions);
+    console.log('Attempting to send email...');
+    const info = await transporter.sendMail(mailOptions);
+    console.log('Email sent successfully! Message ID:', info.messageId);
 
-    return res.status(200).json({ success: true, message: 'Sandesh safaltapoorvak bheja gaya!' });
+    return res.status(200).json({ 
+      success: true, 
+      message: 'Sandesh safaltapoorvak bheja gaya!' 
+    });
+
   } catch (error) {
-    console.error('Contact form error:', error);
-    return res.status(500).json({ success: false, message: 'Kuch galat ho gaya. Baad me try karein.' });
+    console.error('Contact form error:', {
+      message: error.message,
+      code: error.code,
+      command: error.command,
+      response: error.response,
+      stack: error.stack
+    });
+
+    // Specific error messages
+    let errorMessage = 'Kuch galat ho gaya. Baad me try karein.';
+    if (error.code === 'ETIMEDOUT') {
+      errorMessage = 'Server busy hai. Kuch der baad try karein.';
+    } else if (error.code === 'EAUTH') {
+      errorMessage = 'Authentication error. Please check email configuration.';
+    } else if (error.code === 'ECONNREFUSED') {
+      errorMessage = 'Connection refused. Server ko restart karein.';
+    }
+
+    return res.status(500).json({ success: false, message: errorMessage });
   }
 });
 
-// Simple HTML escape to avoid injection in email body
+// Helper function
 function escapeHtml(str) {
   return String(str)
     .replace(/&/g, '&amp;')
@@ -100,6 +171,16 @@ function escapeHtml(str) {
     .replace(/'/g, '&#039;');
 }
 
+// Start server
 app.listen(PORT, () => {
   console.log(`Server is running on port ${PORT}`);
+  console.log(`DNS Order: ${dns.getDefaultResultOrder()}`);
+  console.log(`GMAIL_USER: ${process.env.GMAIL_USER ? 'Set' : 'Not set'}`);
+  console.log(`NOTIFY_EMAIL: ${process.env.NOTIFY_EMAIL ? 'Set' : 'Not set'}`);
+});
+
+// Graceful shutdown
+process.on('SIGTERM', () => {
+  console.log('SIGTERM received, closing server...');
+  process.exit(0);
 });
