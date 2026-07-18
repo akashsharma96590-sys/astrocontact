@@ -1,8 +1,14 @@
 require('dotenv').config();
+const dns = require('dns');
 const express = require('express');
 const cors = require('cors');
 const nodemailer = require('nodemailer');
 const rateLimit = require('express-rate-limit');
+
+// Render ka network IPv6 (AAAA) address pehle try karta hai jo Gmail SMTP
+// ke liye unreachable hota hai (ENETUNREACH). Isse Node ko IPv4 address
+// pehle try karne ke liye force kar rahe hain.
+dns.setDefaultResultOrder('ipv4first');
 
 const app = express();
 const PORT = process.env.PORT || 5000;
