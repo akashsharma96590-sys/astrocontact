@@ -33,13 +33,13 @@ const contactLimiter = rateLimit({
 // ------------------ NODEMAILER TRANSPORTER ------------------
 const transporter = nodemailer.createTransport({
   host: 'smtp.gmail.com',
-  port: 465,
-  secure: true,
+  port: 587,
+  secure: false,
   auth: {
     user: process.env.GMAIL_USER,
     pass: process.env.GMAIL_APP_PASSWORD,
   },
-  family: 4, // IPv4 force karo, IPv6 connection issues se bachne ke liye
+  family: 4,
 });
 
 // Health check route — Render deployment test karne ke liye
